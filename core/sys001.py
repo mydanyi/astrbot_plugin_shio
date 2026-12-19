@@ -796,6 +796,24 @@ def strip_auxiliary_meme_markers(text: str, user_text: str = "") -> str:
     return pattern.sub(replace_marker, text).strip()
 
 
+_ORPHAN_EMPTY_MEME_JSON_RE = re.compile(
+    r'(?:\A[ \t]*|\r?\n[ \t]*(?:\r?\n[ \t]*)*)'
+    r'\{[ \t\r\n]*"meme_id"[ \t\r\n]*:[ \t\r\n]*""[ \t\r\n]*\}[ \t]*(?:\r?\n[ \t]*)*\Z'
+)
+
+
+def strip_orphan_empty_meme_json(text: str, user_text: str = "") -> str:
+    if not isinstance(text, str):
+        return text
+    lowered = (user_text or "").lower()
+    if "json" in lowered or "meme_id" in lowered:
+        return text
+    match = _ORPHAN_EMPTY_MEME_JSON_RE.search(text)
+    if not match:
+        return text
+    return text[:match.start()]
+
+
 def parse_final_review_decision(value: Any, original_text: str) -> FinalReviewDecision | None:
     """Accept only a small, explicit review contract without hidden markers.
 
@@ -824,8 +842,8 @@ def parse_final_review_decision(value: Any, original_text: str) -> FinalReviewDe
     return None
 
 
-def classify_final_agent_response(response: Any) -> FinalAgentObservation:
-    """Classify only public final-response fields without inferring attempts."""
+def classify_final_agent_response(response: Any, *, image_only: bool = False) -> FinalAgentObservation:
+    """Classify a final reply, including a selected image with no text."""
     role = getattr(response, "role", "")
     completion_text = getattr(response, "completion_text", "")
     reasoning_content = getattr(response, "reasoning_content", "")
@@ -833,6 +851,8 @@ def classify_final_agent_response(response: Any) -> FinalAgentObservation:
         outcome = "final_error"
     elif isinstance(completion_text, str) and completion_text != "":
         outcome = "final_text"
+    elif role == "assistant" and image_only:
+        outcome = "final_image"
     elif isinstance(reasoning_content, str) and reasoning_content != "":
         outcome = "reasoning_only"
     elif role == "assistant":

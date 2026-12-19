@@ -105,6 +105,20 @@ async def test_review_exhausted_drops_tail_and_keeps_history():
     assert dump(run.messages[:3]) == head_before
 
 
+async def test_empty_meme_cleanup_does_not_remove_an_unrelated_assistant_tail():
+    messages = [Message(role="assistant", content=[TextPart(text="An earlier reply.")])]
+    response = LLMResponse(role="assistant", completion_text='{"meme_id":""}')
+    plugin, event, run = prepare(messages, None)
+    event.set_extra("meme_manager_semantic_mode", "tool")
+    before = dump(run.messages)
+
+    await plugin.observe_final_agent_response(event, response)
+    await observe(plugin, event, run, response)
+
+    assert response.completion_text == ""
+    assert dump(run.messages) == before
+
+
 @pytest.mark.parametrize(
     "response,stored_context,tail",
     [

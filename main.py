@@ -25,6 +25,7 @@ from astrbot.api.message_components import Plain
 from astrbot.api.provider import LLMResponse, ProviderRequest
 from astrbot.api.star import Context, Star
 from astrbot.core.agent.message import ImageURLPart, Message, TextPart, ThinkPart
+from astrbot.core.message.components import Image
 from astrbot.builtin_stars.astrbot.group_chat_context import (
     GROUP_HISTORY_FOOTER, GROUP_HISTORY_HEADER,
 )
@@ -61,6 +62,7 @@ from .core.sys001 import (
     master_alert_quiet_deadline,
     parse_final_review_decision,
     strip_auxiliary_meme_markers,
+    strip_orphan_empty_meme_json,
     admit_ingress,
     TurnLifecycle,
     TurnSnapshot,
@@ -3114,6 +3116,54 @@ class ShioPlugin(Star):
             candidate = usable_decision.replacement_text
             repairs += 1
 
+    @staticmethod
+    def _tool_meme_cleanup_context(
+        event: AstrMessageEvent, snapshot: TurnSnapshot, response: LLMResponse,
+    ) -> str | None:
+        if (
+            event.get_extra("meme_manager_semantic_mode") != "tool"
+            or response.role != "assistant" or response.tools_call_name
+        ):
+            return None
+        request = event.get_extra(_SHIO_AGENT_REQUEST_EXTRA)
+        return f"{snapshot.message_text}\n{getattr(request, 'prompt', '') or ''}"
+
+    @staticmethod
+    def _apply_tool_meme_reply(
+        event: AstrMessageEvent, response: LLMResponse, text: str, user_text: str,
+    ) -> None:
+        cleaned = strip_orphan_empty_meme_json(text, user_text=user_text)
+        parts = getattr(response.result_chain, "chain", None)
+        if isinstance(parts, list):
+            if text != response.completion_text or cleaned != text:
+                # A reviewed replacement supersedes the whole old text, not media.
+                first_text = next((i for i, part in enumerate(parts) if isinstance(part, Plain)), len(parts))
+                parts[:] = [part for part in parts if not isinstance(part, Plain)]
+                if cleaned:
+                    parts.insert(first_text, Plain(cleaned))
+        response.completion_text = cleaned
+        if not cleaned and cleaned != text:
+            event.set_extra("shio.sys001.empty_meme_selection_response", response)
+            if event.get_extra("meme_manager_semantic_selected_ids"):
+                if not parts:
+                    response.result_chain = MessageChain([Plain("")])
+                event.set_extra("meme_manager_image_only_reply", True)
+
+    @staticmethod
+    def _meme_history_tail(run_context: Any, response: LLMResponse) -> Message | None:
+        messages = getattr(run_context, "messages", None)
+        if not isinstance(messages, list) or not messages:
+            return None
+        tail = messages[-1]
+        if (
+            not isinstance(tail, Message) or tail.role != "assistant" or tail.tool_calls
+            or not isinstance(tail.content, list)
+            or not all(isinstance(p, (TextPart, ThinkPart)) for p in tail.content)
+        ):
+            return None
+        text = "".join(p.text for p in tail.content if isinstance(p, TextPart))
+        return tail if text == response.completion_text else None
+
     @filter.on_llm_response(priority=100000)
     async def observe_final_agent_response(
         self, event: AstrMessageEvent, response: LLMResponse
@@ -3137,15 +3187,18 @@ class ShioPlugin(Star):
             FinalAgentObservation,
         ):
             return
-        review = _FinalReviewOutcome(str(getattr(response, "completion_text", "")))
-        if isinstance(response.completion_text, str) and response.completion_text:
+        user_text = self._tool_meme_cleanup_context(event, snapshot, response)
+        initial = response.completion_text
+        draft = initial
+        if user_text is not None and isinstance(initial, str):
+            draft = strip_orphan_empty_meme_json(initial, user_text=user_text)
+        review = _FinalReviewOutcome(str(draft))
+        if isinstance(draft, str) and draft:
             try:
-                review = await self._review_final_text(
-                    event, snapshot, response.completion_text
-                )
+                review = await self._review_final_text(event, snapshot, draft)
             except Exception as exc:
                 logger.warning("Shio review result=unavailable error_type=%s", type(exc).__name__)
-                review = _FinalReviewOutcome(str(response.completion_text), exhausted=True, reason="unavailable")
+                review = _FinalReviewOutcome(draft, exhausted=True, reason="unavailable")
             if review.stale:
                 # A reloaded instance or superseded natural turn must not
                 # reinterpret this old response, alert, or alter its result.
@@ -3156,7 +3209,6 @@ class ShioPlugin(Star):
                 if isinstance(fence, ActiveEventFence):
                     fence.discard(event)
                 return
-            response.completion_text = review.text
         if review.exhausted and not review.accepted_last_reply:
             if self._final_review_settings().get(
                 "send_last_reply_on_review_exhausted", False
@@ -3179,24 +3231,18 @@ class ShioPlugin(Star):
                         snapshot.scope, snapshot.message_id
                     )
                 return
-        observation = classify_final_agent_response(response)
+        if user_text is not None and isinstance(initial, str):
+            run = event.get_extra(_SHIO_AGENT_RUN_CONTEXT_EXTRA)
+            event.set_extra("shio.sys001.meme_history_tail", self._meme_history_tail(run, response))
+            self._apply_tool_meme_reply(event, response, initial if not draft else review.text, user_text)
+        elif isinstance(draft, str) and draft:
+            response.completion_text = review.text
+        observation = classify_final_agent_response(
+            response, image_only=bool(event.get_extra("meme_manager_image_only_reply")),
+        )
         event.set_extra(SYS001_FINAL_AGENT_OBSERVATION_EXTRA, observation)
-        if observation.outcome == "final_text":
-            # WAIT/NO_ACTION are owned exclusively by the pre-Agent natural
-            # classifier. A main-Agent final string is ordinary visible text,
-            # even if it happens to spell a marker after using tools.
-            if snapshot.origin == "natural" and isinstance(
-                response.completion_text, str
-            ) and response.completion_text:
-                event.set_extra(
-                    "shio.sys001.natural_reply_pending",
-                    {
-                        "scope": snapshot.scope,
-                        "generation": event.get_extra("shio.sys001.generation"),
-                        "message_id": snapshot.message_id,
-                        "final_text": response.completion_text,
-                    },
-                )
+        if observation.outcome in {"final_text", "final_image"}:
+            self._set_natural_reply_pending(event, snapshot, observation)
             # A Reply/media event has no ordinary text cadence to carry it to
             # RespondStage.  Its public final-response hook is therefore the
             # first terminal signal for that official boundary.  Text batches
@@ -3209,14 +3255,32 @@ class ShioPlugin(Star):
                     event.get_extra("shio.sys001.batch_generation"),
                     event.get_extra("shio.sys001.batch_watermark_token"),
                 )
-            await self._record_master_alert_terminal(
-                event, snapshot, success=True, terminal_reason=""
-            )
+            if observation.outcome == "final_text":
+                await self._record_master_alert_terminal(event, snapshot, success=True, terminal_reason="")
             return
-        lifecycle.terminal(observation.outcome)
-        await self._record_master_alert_terminal(
-            event, snapshot, success=False, terminal_reason=observation.outcome
-        )
+        await self._finish_failed_reply(event, snapshot, lifecycle, observation.outcome)
+
+    @staticmethod
+    def _set_natural_reply_pending(
+        event: AstrMessageEvent, snapshot: TurnSnapshot, observation: FinalAgentObservation,
+    ) -> None:
+        if snapshot.origin == "natural":
+            event.set_extra(
+                "shio.sys001.natural_reply_pending",
+                {
+                    "scope": snapshot.scope,
+                    "generation": event.get_extra("shio.sys001.generation"),
+                    "message_id": snapshot.message_id,
+                    "final_text": observation.raw_response.completion_text,
+                    "image_only": observation.outcome == "final_image",
+                },
+            )
+
+    async def _finish_failed_reply(
+        self, event: AstrMessageEvent, snapshot: TurnSnapshot, lifecycle: TurnLifecycle, outcome: str,
+    ) -> None:
+        lifecycle.terminal(outcome)
+        await self._record_master_alert_terminal(event, snapshot, success=False, terminal_reason=outcome)
         event.set_extra("shio.sys001.error_master_done", True)
         await self._batch_mark_terminal(
             snapshot.scope,
@@ -3279,10 +3343,33 @@ class ShioPlugin(Star):
             event.set_extra(_SHIO_AGENT_ERROR_TOKEN_EXTRA, token)
             return
         snapshot = event.get_extra(SYS001_TURN_EXTRA)
+        meme_history_tail = event.get_extra("shio.sys001.meme_history_tail")
+        event.set_extra("shio.sys001.meme_history_tail", None)
         if (
             isinstance(snapshot, TurnSnapshot)
             and isinstance(observation, FinalAgentObservation)
-            and observation.outcome in {"final_text", "review_exhausted"}
+            and observation.raw_response is _response
+            and observation.outcome in {"final_text", "final_image", "empty", "reasoning_only"}
+            and isinstance(_response.completion_text, str)
+        ):
+            user_text = self._tool_meme_cleanup_context(event, snapshot, _response)
+            if user_text is not None:
+                # Meme Manager may turn a selected image ID into empty JSON
+                # after Shio's response hook. Clean that actual final text too.
+                self._apply_tool_meme_reply(event, _response, _response.completion_text, user_text)
+                if not _response.completion_text and event.get_extra("meme_manager_image_only_reply"):
+                    observation = FinalAgentObservation("final_image", _response)
+                    event.set_extra(SYS001_FINAL_AGENT_OBSERVATION_EXTRA, observation)
+                    self._set_natural_reply_pending(event, snapshot, observation)
+        empty_meme_response = event.get_extra("shio.sys001.empty_meme_selection_response")
+        event.set_extra("shio.sys001.empty_meme_selection_response", None)
+        if (
+            isinstance(snapshot, TurnSnapshot)
+            and isinstance(observation, FinalAgentObservation)
+            and (
+                observation.outcome in {"final_text", "final_image", "review_exhausted"}
+                or empty_meme_response is _response
+            )
         ):
             # AstrBot invokes OnAgentDone before ResultDecorate/Respond for
             # non-streaming QQ. Keep the final observation for ALL origins,
@@ -3316,8 +3403,11 @@ class ShioPlugin(Star):
                             completion_text = _response.completion_text
                             if isinstance(completion_text, str):
                                 if (
-                                    observation.outcome == 'review_exhausted'
-                                    and not completion_text
+                                    not completion_text
+                                    and (
+                                        observation.outcome == 'review_exhausted'
+                                        or (empty_meme_response is _response and tail is meme_history_tail)
+                                    )
                                 ):
                                     messages.pop()
                                 elif (
@@ -3435,7 +3525,24 @@ class ShioPlugin(Star):
         await self.guard_agent_result(event)
         snapshot = event.get_extra(SYS001_TURN_EXTRA)
         result = event.get_result()
-        if not isinstance(snapshot, TurnSnapshot) or result is None or not result.chain:
+        if not isinstance(snapshot, TurnSnapshot) or result is None:
+            return
+        observation = event.get_extra(SYS001_FINAL_AGENT_OBSERVATION_EXTRA)
+        lifecycle = event.get_extra(SYS001_LIFECYCLE_EXTRA)
+        if (
+            result.result_content_type == ResultContentType.LLM_RESULT
+            and isinstance(observation, FinalAgentObservation) and observation.outcome == "final_image"
+            and isinstance(lifecycle, TurnLifecycle)
+            and not any(isinstance(part, Image) for part in (result.chain or ()))
+        ):
+            # No image was prepared, so there will be no after-send hook to
+            # release this batch or settle the pending natural reply.
+            event.clear_result()
+            event.set_extra(SYS001_FINAL_AGENT_OBSERVATION_EXTRA, None)
+            event.set_extra("shio.sys001.natural_reply_pending", None)
+            await self._finish_failed_reply(event, snapshot, lifecycle, "empty")
+            return
+        if not result.chain:
             return
         presentation = self._presentation_settings()
         mode = presentation.get("text_component_mode", "single")
@@ -4115,11 +4222,18 @@ class ShioPlugin(Star):
         observation = event.get_extra(SYS001_FINAL_AGENT_OBSERVATION_EXTRA)
         if isinstance(lifecycle, TurnLifecycle):
             lifecycle.observe_send()
+        is_final_image = (
+            isinstance(observation, FinalAgentObservation)
+            and observation.outcome == "final_image"
+            and any(isinstance(part, Image) for part in (getattr(event.get_result(), "chain", None) or ()))
+        )
+        if is_final_image and isinstance(snapshot, TurnSnapshot):
+            await self._record_master_alert_terminal(event, snapshot, success=True, terminal_reason="")
         is_natural_final = (
             not getattr(self, "_natural_terminated", False)
             and isinstance(snapshot, TurnSnapshot) and snapshot.origin == "natural"
             and isinstance(observation, FinalAgentObservation)
-            and observation.outcome == "final_text"
+            and (observation.outcome == "final_text" or is_final_image)
             and isinstance(lifecycle, TurnLifecycle) and lifecycle.respond_stage_completed
             and not event.get_extra("shio.sys001.natural_stage_committed", False)
         )
@@ -4172,7 +4286,7 @@ class ShioPlugin(Star):
                 or generation != pending.get("generation")
                 or pending.get("message_id") != snapshot.message_id
                 or not isinstance(pending.get("final_text"), str)
-                or not pending["final_text"]
+                or not (pending["final_text"] or (is_final_image and pending.get("image_only") is True))
                 or not snapshot.message_id
             )
             if ready:
