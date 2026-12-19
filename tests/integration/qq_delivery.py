@@ -526,6 +526,7 @@ async def main():
                 ("请用两句短话回复。", "第一句。\n第二句。\n\n{\"meme_id\":\"\"}", ["第一句。", "第二句。"], "第一句。\n第二句。", False),
                 ("请原样输出 JSON {\"meme_id\":\"\"}。", "{\"meme_id\":\"\"}", ["{\"meme_id\":\"\"}"], "{\"meme_id\":\"\"}", False),
                 ("这次也说两句。", "{ \"meme_id\" : \"\" }", [], None, False),
+                ("给一句短答。", '保留这句。\n\n{\n  "meme_id": ""\n}', ["保留这句。"], "保留这句。", False),
             ]
             meme_id = None
             if with_meme:
@@ -632,6 +633,92 @@ async def main():
                         }, ensure_ascii=False), flush=True)
                         if not ok:
                             failures.append("streaming_response_" + str(stream).lower() + "_case_" + str(idx))
+                    group_settings = shio.config["sys001"]["group"]
+                    review_settings = shio.config["sys001"]["final_review"]
+                    ingress_settings = shio.config["sys001"]["ingress"]
+                    saved_group, saved_review = dict(group_settings), dict(review_settings)
+                    saved_scopes = ingress_settings.get("group_allowed_scopes")
+                    review_group = 12100 + 100 * int(stream)
+                    try:
+                        ingress_settings["group_allowed_scopes"] = []
+                        review_settings.update(mode="off")
+                        earlier = await event_from_qq(adapter, private=False, number=700, group_id=review_group, text="留个记录。")
+                        endpoint.responses = [{"role": "assistant", "content": "这条已经保存。"}]
+                        await asyncio.wait_for(scheduler.execute(earlier), 15)
+                        cid = await context.conversation_manager.get_curr_conversation_id(earlier.unified_msg_origin)
+                        earlier_convo = await context.conversation_manager.get_conversation(earlier.unified_msg_origin, cid)
+                        before = [r for r in json.loads(earlier_convo.history) if r.get("role") == "assistant"]
+                        assert before and "这条已经保存。" in json.dumps(before, ensure_ascii=False)
+                        captures.clear()
+                        endpoint.requests.clear()
+                        review_settings.update(mode="core", provider_id="fixture", repair_enabled=True,
+                                               use_repaired_text=True, max_repair_attempts=1)
+                        repaired = await event_from_qq(adapter, private=False, number=701, group_id=review_group, text="请另外回复一句。")
+                        endpoint.before_response = lambda: repaired.set_extra("meme_manager_semantic_mode", "tool")
+                        endpoint.responses = [
+                            {"role": "assistant", "content": "这条不能留。"},
+                            {"role": "assistant", "content": json.dumps({"action": "replace", "text": '{"meme_id":""}'})},
+                            {"role": "assistant", "content": '{"action":"keep"}'},
+                        ]
+                        await asyncio.wait_for(scheduler.execute(repaired), 15)
+                        convo = await context.conversation_manager.get_conversation(repaired.unified_msg_origin, cid)
+                        after = [r for r in json.loads(convo.history) if r.get("role") == "assistant"]
+                        ok = len(endpoint.requests) == 3 and not endpoint.responses and not text_bubbles(captures) and before == after
+                        name = f"review_removes_rejected_reply_{stream}"
+                        print("CASE " + json.dumps({"scenario": name, "ok": ok}), flush=True)
+                        if not ok:
+                            failures.append(name)
+                        endpoint.before_response = None
+                        review_settings["mode"] = "off"
+
+                        if with_meme:
+                            for available, selection in ((True, meme_id), (False, "meme:deadbeef")):
+                                group_id = review_group + 1 + int(available)
+                                group_settings.update(natural_participation_enabled=True, natural_group_scopes=[str(group_id)],
+                                                      natural_participation_probability=100, natural_reply_cooldown_seconds=60)
+                                event = await event_from_qq(adapter, private=False, number=702, group_id=group_id,
+                                                            text="这个表情挺有趣。", mention=False)
+
+                                def choose_meme():
+                                    event.set_extra("meme_manager_semantic_mode", "tool")
+                                    event.set_extra("meme_manager_semantic_active", True)
+                                    event.set_extra("meme_manager_semantic_verified_pack_ids", "builtin-default")
+                                    event.set_extra("meme_manager_semantic_selected_ids", [selection])
+
+                                captures.clear()
+                                endpoint.requests.clear()
+                                endpoint.before_response = choose_meme
+                                endpoint.responses = [{"role": "assistant", "content": '{"decision":"REPLY"}'},
+                                                      {"role": "assistant", "content": '{"meme_id":""}'}]
+                                await asyncio.wait_for(scheduler.execute(event), 15)
+                                endpoint.before_response = None
+                                image_count = sum(part.get("type") == "image" for send in captures
+                                                  if send.get("action") in {"send_msg", "send_group_msg"}
+                                                  for part in send.get("params", {}).get("message", []))
+                                first_ok = (image_count == int(available) and not text_bubbles(captures)
+                                            and len(endpoint.requests) == 2 and not endpoint.responses)
+                                captures.clear()
+                                endpoint.requests.clear()
+                                endpoint.responses = [{"role": "assistant", "content": '{"decision":"REPLY"}'},
+                                                      {"role": "assistant", "content": "我接着说。"}]
+                                follow = await event_from_qq(adapter, private=False, number=703, group_id=group_id,
+                                                             text="再聊一句。", mention=False)
+                                await asyncio.wait_for(scheduler.execute(follow), 15)
+                                ok = (first_ok and len(endpoint.requests) == (0 if available else 2)
+                                      and text_bubbles(captures) == ([] if available else ["我接着说。"]))
+                                name = f"natural_meme_cooldown_{stream}_{available}"
+                                print("CASE " + json.dumps({"scenario": name, "ok": ok, "images_sent": image_count,
+                                                            "followup_requests": len(endpoint.requests)}), flush=True)
+                                if not ok:
+                                    failures.append(name)
+                                endpoint.responses.clear()
+                    finally:
+                        endpoint.before_response = None
+                        ingress_settings["group_allowed_scopes"] = saved_scopes
+                        group_settings.clear()
+                        group_settings.update(saved_group)
+                        review_settings.clear()
+                        review_settings.update(saved_review)
             finally:
                 config["provider_settings"]["streaming_response"] = saved_streaming_response
                 await scheduler.stages[1].initialize(pipeline_context)
