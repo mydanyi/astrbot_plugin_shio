@@ -24,7 +24,7 @@ from astrbot.api.event import AstrMessageEvent, MessageChain, ResultContentType,
 from astrbot.api.message_components import Plain
 from astrbot.api.provider import LLMResponse, ProviderRequest
 from astrbot.api.star import Context, Star
-from astrbot.core.agent.message import Message, TextPart, ThinkPart
+from astrbot.core.agent.message import ImageURLPart, Message, TextPart, ThinkPart
 from astrbot.builtin_stars.astrbot.group_chat_context import (
     GROUP_HISTORY_FOOTER, GROUP_HISTORY_HEADER,
 )
@@ -32,6 +32,7 @@ from astrbot.builtin_stars.astrbot.group_chat_context import (
 from .core.settings_page import register_settings_page
 from .core.active_event_fence import ActiveEventFence
 from .core.auxiliary_transport import auxiliary_response
+from .core.image_followup import ImageFollowup
 from .core.reply_drain import ReplyDrain
 from .core.character_dialogue import REVIEW_REFERENCE_EXTRA, prepare_character_dialogue
 from .core.dialogue_preparation import prepare_dialogue_turn
@@ -121,6 +122,7 @@ class _BatchMessage:
     component_facts: tuple[dict[str, str], ...]
     history_row_id: int | None
     wait_until: float = 0.0
+    followup_images: tuple[str, ...] = ()
     token: object = field(default_factory=object, compare=False)
 
 
@@ -234,6 +236,7 @@ class ShioPlugin(Star):
         self._batch_scopes: dict[str, _BatchScopeState] = {}
         self._batch_scheduler_lock = asyncio.Lock()
         self._batch_terminated = False
+        self._image_followup = ImageFollowup()
         self._bubble_epoch = 0
         self._bubble_terminated = False
         # AstrBot reload purges the plugin module before constructing its next
@@ -638,11 +641,13 @@ class ShioPlugin(Star):
 
     def _batch_message(
         self, event: AstrMessageEvent, snapshot: TurnSnapshot, mandatory: bool,
+        followup_images: tuple[str, ...] = (),
     ) -> _BatchMessage:
         return _BatchMessage(
             event, snapshot, mandatory, self._batch_component_facts(event),
             self._batch_history_row_id(event),
             asyncio.get_running_loop().time() + (self._continuous_settings()[1] if self._continuous_settings()[0] else 0),
+            followup_images=followup_images,
         )
 
     @staticmethod
@@ -706,6 +711,7 @@ class ShioPlugin(Star):
         snapshot: TurnSnapshot,
         *,
         mandatory: bool,
+        followup_images: tuple[str, ...] = (),
     ) -> tuple[tuple[_BatchMessage, ...], bool, int, object] | None:
         """Collect a quiet-window batch and return only its watermark event.
 
@@ -716,7 +722,7 @@ class ShioPlugin(Star):
         enabled, seconds, capacity = self._continuous_settings()
         if not snapshot.scope or not snapshot.message_id:
             return None
-        item = self._batch_message(event, snapshot, mandatory)
+        item = self._batch_message(event, snapshot, mandatory, followup_images)
         scope = snapshot.scope
         async with self._batch_lock(scope):
             if getattr(self, "_batch_terminated", False):
@@ -2345,11 +2351,8 @@ class ShioPlugin(Star):
         # Agent declines an empty request without final/send hooks, so such
         # events must never acquire a batch owner. Media/Reply retain their
         # existing official construction and boundary handling below.
-        if (
-            not provisional.message_text.strip()
-            and not provisional.at_self
-            and not self._has_official_boundary_component(event)
-        ):
+        boundary = self._has_official_boundary_component(event)
+        if not provisional.message_text.strip() and not provisional.at_self and not boundary:
             return
         ingress = self._ingress_settings()
         entry = admit_ingress(
@@ -2377,12 +2380,20 @@ class ShioPlugin(Star):
         # media and Reply events can legitimately end without an Agent,
         # OnLLMResponse, or AfterMessageSent event, so they must not own a
         # boundary that could block a later directed request forever.
-        if self._has_official_boundary_component(event):
+        image_followup = getattr(self, "_image_followup", None)
+        image_window = self._continuous_settings()[1]
+        if boundary:
+            if image_followup is not None:
+                await image_followup.remember_media(event, provisional, window=image_window)
             if not bool(event.is_at_or_wake_command):
                 return
             boundary_snapshot = self._snapshot(event, "direct")
             await self._batch_hold_official_boundary(event, boundary_snapshot)
             return
+        followup_images = (
+            image_followup.take(event, provisional, window=image_window)
+            if image_followup is not None and provisional.message_text.strip() else ()
+        )
         group = self._group_settings()
         # Private, native @, and Reply-to-self are mandatory entries.  Do not
         # await a name classifier before deciding them: its timeout/cancel is
@@ -2417,6 +2428,7 @@ class ShioPlugin(Star):
             event,
             create_snapshot(event, origin=decision.origin if decision.disposition == "request" else "natural"),
             mandatory=decision.disposition == "request" and decision.origin in {"direct", "private"},
+            followup_images=followup_images,
         )
         if batch_entry is None:
             return
@@ -2722,10 +2734,41 @@ class ShioPlugin(Star):
                     latest_review_reference = attribution_text
                 event.set_extra(REVIEW_REFERENCE_EXTRA, latest_review_reference)
                 _project_natural_observer_request(req, snapshot, attribution)
+            await self._attach_followup_images(event, snapshot, req)
         except BaseException:
             if isinstance(fence, ActiveEventFence):
                 fence.discard(event)
             raise
+
+    async def _attach_followup_images(
+        self, event: AstrMessageEvent, snapshot: TurnSnapshot, req: ProviderRequest
+    ) -> None:
+        image_followup = getattr(self, "_image_followup", None)
+        batch = event.get_extra("shio.sys001.batch", ())
+        if image_followup is None or not batch or not snapshot.message_text.strip() or req.image_urls:
+            return
+        # AstrBot copies the yielded request before invoking this hook.
+        original = event.get_extra(_SHIO_AGENT_REQUEST_EXTRA)
+        if original is None or event.get_extra("provider_request") is not original:
+            return
+        refs = image_followup.for_turn(event, snapshot, batch, window=self._continuous_settings()[1])
+        if not refs:
+            return
+        selected = event.get_extra("selected_provider")
+        try:
+            provider = (
+                self.context.get_provider_by_id(selected)
+                if isinstance(selected, str) and selected
+                else await self.context.get_using_provider_async(umo=event.unified_msg_origin)
+            )
+        except ValueError:
+            return
+        modalities = getattr(provider, "provider_config", {}).get("modalities")
+        if modalities != [] and (not isinstance(modalities, list) or "image" not in modalities):
+            return
+        req.extra_user_content_parts.extend(
+            ImageURLPart(image_url={"url": ref}).mark_as_temp() for ref in refs
+        )
 
     @staticmethod
     def _complete_meme_selection_context(
@@ -4320,6 +4363,9 @@ class ShioPlugin(Star):
         self._natural_terminated = True
         self._continuous_terminated = True
         self._batch_terminated = True
+        image_followup = getattr(self, "_image_followup", None)
+        if image_followup is not None:
+            image_followup.close()
         self._batch_capacity_wakeup().set()
 
     async def _terminate_now(self) -> None:
