@@ -8,6 +8,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
 import types
@@ -98,6 +99,7 @@ class R23SettingsSchemaTests(unittest.TestCase):
             "sys001.group.name_wake_mode": ("string", "direct", ["direct", "semantic"]), "sys001.group.name_semantic_prompt": ("text", "判断当前消息是直接对机器人说话还是仅提及。只输出 JSON。", None), "sys001.group.name_semantic_provider_id": ("string", "", None), "sys001.group.name_semantic_fallback_provider_ids": ("list", [], None), "sys001.group.name_semantic_timeout_seconds": ("int", 8, None),
             "sys001.group.natural_participation_enabled": ("bool", False, None), "sys001.group.natural_group_scopes": ("list", [], None), "sys001.group.natural_participation_prompt": ("text", "这是群内一批没有直接叫你的真实消息。仅在确实自然、有帮助且不打断对话时回复；只输出严格 JSON：{\"decision\":\"REPLY\"}、{\"decision\":\"WAIT\"} 或 {\"decision\":\"NO_ACTION\"}。", None), "sys001.group.natural_decision_provider_id": ("string", "", None), "sys001.group.natural_decision_fallback_provider_ids": ("list", [], None), "sys001.group.natural_decision_timeout_seconds": ("int", 8, None), "sys001.group.natural_reply_cooldown_seconds": ("int", 45, None), "sys001.group.natural_frequency_window_minutes": ("int", 5, None), "sys001.group.natural_max_replies_per_window": ("int", 2, None), "sys001.group.natural_no_action_backoff_base_seconds": ("int", 2, None), "sys001.group.natural_no_action_backoff_max_seconds": ("int", 30, None), "sys001.group.continuous_window_enabled": ("bool", True, None), "sys001.group.continuous_window_seconds": ("int", 3, None), "sys001.group.continuous_window_max_scopes": ("int", 128, None),
             "sys001.capability_visibility.friendly_sender_ids": ("list", [], None), "sys001.capability_visibility.ordinary_capability_names": ("list", [], None),
+            "sys001.capability_visibility.ordinary_skill_names": ("list", [], None),
             "sys001.final_review.mode": ("string", "off", ["off", "core", "additional", "combined"]), "sys001.final_review.additional_prompt": ("text", "", None), "sys001.final_review.provider_id": ("string", "", None), "sys001.final_review.fallback_provider_ids": ("list", [], None), "sys001.final_review.timeout_seconds": ("int", 8, None), "sys001.final_review.repair_enabled": ("bool", False, None), "sys001.final_review.max_repair_attempts": ("int", 1, None), "sys001.final_review.use_repaired_text": ("bool", False, None), "sys001.final_review.send_last_reply_on_review_exhausted": ("bool", False, None),
             "sys001.master_alert.master_alert_enabled": ("bool", False, None), "sys001.master_alert.main_reply_exhausted_enabled": ("bool", False, None), "sys001.master_alert.review_repair_exhausted_enabled": ("bool", False, None), "sys001.master_alert.consecutive_threshold": ("int", 3, None), "sys001.master_alert.window_minutes": ("int", 10, None), "sys001.master_alert.master_alert_quiet_enabled": ("bool", False, None), "sys001.master_alert.quiet_start": ("string", "23:00", None), "sys001.master_alert.quiet_end": ("string", "08:00", None), "sys001.master_alert.display_timezone": ("string", "+08:00", None),
             "sys001.presentation.text_component_mode": ("string", "single", ["model", "plugin", "single"]), "sys001.presentation.text_component_max_segments": ("int", 3, None), "sys001.presentation.text_component_min_segments": ("int", 1, None), "sys001.presentation.bubble_send_min_wait_seconds": ("float", 0, None), "sys001.presentation.bubble_send_max_wait_seconds": ("float", 0, None), "sys001.presentation.model_segment_provider_id": ("string", "", None), "sys001.presentation.model_segment_fallback_provider_ids": ("list", [], None), "sys001.presentation.model_segment_timeout_seconds": ("int", 8, None),
@@ -139,6 +141,25 @@ class R23SettingsSchemaTests(unittest.TestCase):
         for path in ("group.name_semantic_streaming", "group.natural_decision_streaming", "final_review.streaming", "presentation.model_segment_streaming"):
             expected["sys001." + path] = ("bool", False, None)
         self.assertEqual(expected, actual)
+
+
+    def test_plugin_settings_page_maps_each_schema_field_once(self):
+        schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))
+        app = (ROOT / "pages/settings/app.js").read_text(encoding="utf-8")
+        pages = app.split("const PAGES=[", 1)[1].split("\n];", 1)[0]
+
+        def leaf_paths(node, prefix=""):
+            if node["type"] == "object":
+                for name, child in node["items"].items():
+                    path = f"{prefix}.{name}" if prefix else name
+                    yield from leaf_paths(child, path)
+            else:
+                yield prefix
+
+        mapped = []
+        for fields in re.findall(r"fields:\[([^\]]*)\]", pages):
+            mapped.extend(re.findall(r"'([^']+)'", fields))
+        self.assertCountEqual(mapped, list(leaf_paths(schema["sys001"])))
 
     def test_titles_are_short_chinese_and_options_keep_plain_labels(self):
         schema = json.loads((ROOT / "_conf_schema.json").read_text(encoding="utf-8"))

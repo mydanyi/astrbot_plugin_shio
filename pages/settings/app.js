@@ -111,9 +111,9 @@ async function mount(settings,providers){
  const SCHEMA=normalizeSchema(settings.schema[ROOT]);
  flatten(SCHEMA,[ROOT],[]);
 const PAGES=[
- {id:'scope',name:'范围与工具',title:'范围与工具',sub:'先决定谁能进入聊天，再决定普通群友能看到哪些工具。',sections:[
+ {id:'scope',name:'范围与工具',title:'范围与工具',sub:'先设置聊天范围，再设置普通群友可用的工具和技能。',sections:[
   {title:'聊天范围',desc:'入口名单不代替 AstrBot 权限；主人身份由 AstrBot 判断。',fields:['ingress.private_allowed_sender_ids','ingress.blocked_sender_ids','ingress.group_allowed_scopes','ingress.group_blocked_scopes']},
-  {title:'普通群友工具范围',desc:'只收窄普通群友可见工具；主人和私聊不受这层过滤影响。',fields:['capability_visibility.friendly_sender_ids','capability_visibility.ordinary_capability_names']}
+  {title:'普通群友工具与技能',desc:'普通群友的工具和本地技能分别配置；主人和私聊不受这层过滤影响。',fields:['capability_visibility.friendly_sender_ids','capability_visibility.ordinary_capability_names','capability_visibility.ordinary_skill_names']}
  ]},
  {id:'wake',name:'唤醒与连发',title:'唤醒与连发',sub:'名称唤醒只在点名时工作；连续消息把同一段话合并成一轮。',sections:[
   {title:'名称唤醒',desc:'识别 AstrBot 已配置的唤醒词；不会自动读取人格名称。',fields:['group.name_wake_mode']},
@@ -318,13 +318,15 @@ const LIST_NOTES={
  'sys001.ingress.group_blocked_scopes':'对普通群友优先于允许群号；主人不受此项限制。',
  'sys001.group.natural_group_scopes':'留空 = 不参与任何群；主人也须在本项指定的群。',
  'sys001.capability_visibility.friendly_sender_ids':'留空 = 没有工具过滤豁免；豁免不会变成主人。',
- 'sys001.capability_visibility.ordinary_capability_names':'留空 = 仅保留 astr_kb_search；填工具精确名称，不是插件名。'
+ 'sys001.capability_visibility.ordinary_capability_names':'填写工具的精确名称。知识库搜索和下方的本地技能单独配置。',
+ 'sys001.capability_visibility.ordinary_skill_names':'填写本地技能目录名，例如 public-faq。每项只允许读取该技能的 SKILL.md。'
 };
 function listEmpty(path){
  if(path==='sys001.ingress.private_allowed_sender_ids') return '留空 = 不限制私聊范围（禁止名单仍生效，主人例外不变）';
  if(path==='sys001.ingress.group_allowed_scopes') return '留空 = 不限制群聊范围';
  if(path==='sys001.group.natural_group_scopes') return '留空 = 不参与任何群';
- if(path==='sys001.capability_visibility.ordinary_capability_names') return '留空 = 仅保留 astr_kb_search';
+ if(path==='sys001.capability_visibility.ordinary_capability_names') return '未配置额外的普通群友工具';
+ if(path==='sys001.capability_visibility.ordinary_skill_names') return '未开放本地技能';
  return '暂无条目';
 }
 function renderList(f,val){

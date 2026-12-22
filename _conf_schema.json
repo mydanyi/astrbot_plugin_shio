@@ -85,7 +85,8 @@
         "type": "object",
         "items": {
           "friendly_sender_ids": {"description": "工具过滤豁免 QQ", "hint": "每项一个 QQ 号；跳过 Shio 的群聊工具过滤，但不会因此变成主人，也不能绕过 AstrBot 权限。", "type": "list", "default": []},
-          "ordinary_capability_names": {"description": "普通群友可见工具名", "hint": "每项填一个已加载工具的精确名称，不是插件名。例如 recall_long_term_memory、memorize_long_term_memory、search_memes；联网搜索请从 AstrBot 工具列表复制实际名称。留空只保留知识库搜索 astr_kb_search；其它插件已提供的工具才可能保留。", "type": "list", "default": []}
+          "ordinary_skill_names": {"description": "普通群友可读取的本地技能", "hint": "填本地技能目录名，例如 public-faq。只允许读取这些已启用技能的 SKILL.md，不提供文件路径参数，也不运行技能脚本。留空不开放。", "type": "list", "default": []},
+          "ordinary_capability_names": {"description": "普通群友可见工具名", "hint": "每项填一个已加载工具的精确名称，不是插件名。例如 recall_long_term_memory、memorize_long_term_memory、search_memes；联网搜索请从 AstrBot 工具列表复制实际名称。此名单只影响已有工具；知识库搜索和单独配置的本地技能不依赖此名单。", "type": "list", "default": []}
         }
       },
       "final_review": {
