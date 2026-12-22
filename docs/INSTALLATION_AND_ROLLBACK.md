@@ -31,7 +31,7 @@ https://github.com/mydanyi/astrbot_plugin_shio
 - **AnySearch**：配置可用的搜索服务，并在 AstrBot 中启用相应工具。
 - **Meme Manager**：先安装表情包并配置使用规则，再选择配图方式和图片数量。
 
-普通群友需要使用某个工具时，检查 Shio 的“普通群友工具范围”以及 AstrBot 和工具插件自身的权限。Shio 不会自动启用被 AstrBot 关闭的工具。
+普通群友需要使用某个工具时，检查星汐「范围与工具」的工具名单，以及 AstrBot 和工具插件自身的权限。需要读取本地技能时，先在 AstrBot 启用该技能，再把技能目录名加入「普通群友可读取的本地技能」。
 
 ## 第一次聊天
 

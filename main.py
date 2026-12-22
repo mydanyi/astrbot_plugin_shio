@@ -35,6 +35,7 @@ from .core.active_event_fence import ActiveEventFence
 from .core.auxiliary_transport import auxiliary_response
 from .core.image_followup import ImageFollowup
 from .core.reply_drain import ReplyDrain
+from .core.skill_read import public_skill_tool
 from .core.character_dialogue import REVIEW_REFERENCE_EXTRA, prepare_character_dialogue
 from .core.dialogue_preparation import prepare_dialogue_turn
 from .core.natural_context import (
@@ -2920,6 +2921,9 @@ class ShioPlugin(Star):
             allowed_names=allowed_names,
             always_visible_names=ALL_GROUP_USERS_CAPABILITY_NAMES,
         )
+        skill_reader = public_skill_tool(settings.get("ordinary_skill_names"))
+        if skill_reader is not None:
+            visible_tools = [*visible_tools, skill_reader]
         req.func_tool = ToolSet(tools=visible_tools)
 
     async def _review_final_text(
