@@ -34,6 +34,7 @@ PLUGIN_NAME = "astrbot_plugin_shio"
 SETTINGS_ROUTE = f"/{PLUGIN_NAME}/settings"
 MODELS_ROUTE = f"/{PLUGIN_NAME}/models"
 PROB_PATH = "sys001.group.natural_participation_probability"
+SKILL_PATH = "sys001.capability_visibility.ordinary_skill_names"
 
 TEXT_TYPES = frozenset({"string", "text"})
 MISSING = object()
@@ -284,11 +285,29 @@ class SettingsPageApiTest(unittest.IsolatedAsyncioTestCase):
         paths = [path for path, _ in leaves]
         self.assertEqual(len(paths), len(set(paths)), "schema exposes duplicate leaf paths")
         self.assertIn(PROB_PATH, paths, "natural participation field is not reachable")
-        self.assertEqual(
-            len(leaves),
-            70,
-            f"schema should expose 70 configurable leaves, got {len(leaves)}",
+        self.assertIn(SKILL_PATH, paths)
+        self.assertEqual(schema, self.schema)
+        self.assertEqual(set(flatten(body["config"])), set(paths))
+
+    async def test_native_and_independent_settings_share_skill_list(self):
+        _, before = await self._get_settings()
+        native_config = self._stored_json()
+        native_config["sys001"]["capability_visibility"]["ordinary_skill_names"] = ["public-faq"]
+        self.config.save_config(native_config)
+
+        status, body = await self._post_settings(
+            {"revision": before["revision"], "changes": {SKILL_PATH: []}}
         )
+        self.assertEqual(status, 409, body)
+
+        status, current = await self._get_settings()
+        self.assertEqual(status, 200)
+        self.assertEqual(lookup(current["config"], SKILL_PATH), ["public-faq"])
+        status, body = await self._post_settings(
+            {"revision": current["revision"], "changes": {SKILL_PATH: []}}
+        )
+        self.assertEqual(status, 200, body)
+        self.assertEqual(lookup(self._new_config(), SKILL_PATH), [])
 
     # -- 3 ---------------------------------------------------------------- #
     async def test_get_models_lists_only_id_and_model(self):

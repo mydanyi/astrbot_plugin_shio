@@ -62,6 +62,7 @@ from .core.sys001 import (
     master_alert_counts_failure,
     master_alert_quiet_deadline,
     parse_final_review_decision,
+    public_reply_text,
     strip_auxiliary_meme_markers,
     strip_orphan_empty_meme_json,
     admit_ingress,
@@ -3133,23 +3134,48 @@ class ShioPlugin(Star):
         return f"{snapshot.message_text}\n{getattr(request, 'prompt', '') or ''}"
 
     @staticmethod
+    def _replace_final_text(response: LLMResponse, text: str) -> None:
+        if text == response.completion_text:
+            return
+        # A replacement supersedes the whole old text while preserving media.
+        parts = getattr(getattr(response, "result_chain", None), "chain", None)
+        if isinstance(parts, list):
+            first_text = next(
+                (index for index, part in enumerate(parts) if isinstance(part, Plain)),
+                len(parts),
+            )
+            parts[:] = [part for part in parts if not isinstance(part, Plain)]
+            if text:
+                parts.insert(first_text, Plain(text))
+        if response.completion_text != text:
+            response.completion_text = text
+
+    @staticmethod
+    def _tool_meme_reply_text(response: LLMResponse, text: str, user_text: str) -> str:
+        cleaned = strip_orphan_empty_meme_json(text, user_text=user_text)
+        if cleaned != text:
+            return cleaned
+        # AstrBot joins the text components with spaces. Check the last one
+        # on its own when the selector was added as a separate component.
+        parts = getattr(getattr(response, "result_chain", None), "chain", ())
+        tail = next((part.text for part in reversed(parts) if isinstance(part, Plain)), "")
+        if tail and text.endswith(tail):
+            cleaned_tail = strip_orphan_empty_meme_json(tail, user_text=user_text)
+            if cleaned_tail != tail:
+                prefix = text.removesuffix(tail)
+                return prefix + cleaned_tail if cleaned_tail else prefix.rstrip()
+        return text
+
+    @staticmethod
     def _apply_tool_meme_reply(
         event: AstrMessageEvent, response: LLMResponse, text: str, user_text: str,
     ) -> None:
-        cleaned = strip_orphan_empty_meme_json(text, user_text=user_text)
-        parts = getattr(response.result_chain, "chain", None)
-        if isinstance(parts, list):
-            if text != response.completion_text or cleaned != text:
-                # A reviewed replacement supersedes the whole old text, not media.
-                first_text = next((i for i, part in enumerate(parts) if isinstance(part, Plain)), len(parts))
-                parts[:] = [part for part in parts if not isinstance(part, Plain)]
-                if cleaned:
-                    parts.insert(first_text, Plain(cleaned))
-        response.completion_text = cleaned
+        cleaned = ShioPlugin._tool_meme_reply_text(response, text, user_text)
+        ShioPlugin._replace_final_text(response, cleaned)
         if not cleaned and cleaned != text:
             event.set_extra("shio.sys001.empty_meme_selection_response", response)
             if event.get_extra("meme_manager_semantic_selected_ids"):
-                if not parts:
+                if not getattr(response.result_chain, "chain", None):
                     response.result_chain = MessageChain([Plain("")])
                 event.set_extra("meme_manager_image_only_reply", True)
 
@@ -3193,9 +3219,11 @@ class ShioPlugin(Star):
             return
         user_text = self._tool_meme_cleanup_context(event, snapshot, response)
         initial = response.completion_text
-        draft = initial
-        if user_text is not None and isinstance(initial, str):
-            draft = strip_orphan_empty_meme_json(initial, user_text=user_text)
+        is_public = response.role == "assistant" and not getattr(response, "tools_call_name", None)
+        public_draft = public_reply_text(initial) if is_public and isinstance(initial, str) else initial
+        draft = public_draft
+        if user_text is not None and isinstance(draft, str):
+            draft = self._tool_meme_reply_text(response, draft, user_text)
         review = _FinalReviewOutcome(str(draft))
         if isinstance(draft, str) and draft:
             try:
@@ -3235,12 +3263,16 @@ class ShioPlugin(Star):
                         snapshot.scope, snapshot.message_id
                     )
                 return
-        if user_text is not None and isinstance(initial, str):
+        if isinstance(draft, str) and draft:
+            final_text = public_reply_text(review.text) if is_public else review.text
+        else:
+            final_text = public_draft
+        if user_text is not None and isinstance(final_text, str):
             run = event.get_extra(_SHIO_AGENT_RUN_CONTEXT_EXTRA)
             event.set_extra("shio.sys001.meme_history_tail", self._meme_history_tail(run, response))
-            self._apply_tool_meme_reply(event, response, initial if not draft else review.text, user_text)
-        elif isinstance(draft, str) and draft:
-            response.completion_text = review.text
+            self._apply_tool_meme_reply(event, response, final_text, user_text)
+        elif isinstance(final_text, str):
+            self._replace_final_text(response, final_text)
         observation = classify_final_agent_response(
             response, image_only=bool(event.get_extra("meme_manager_image_only_reply")),
         )

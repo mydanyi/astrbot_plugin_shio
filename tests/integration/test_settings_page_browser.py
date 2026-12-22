@@ -140,16 +140,17 @@ class SettingsPageBrowserTest(unittest.TestCase):
         if self.context is not None:
             self.context.close()
 
-    def open(self, config=None, *, fail_load=False, fail_save=False, viewport=(1440, 1000)):
+    def open(self, config=None, *, schema=None, fail_load=False, fail_save=False, viewport=(1440, 1000)):
         if self.context is not None:
             self.context.close()
         self.context = self.browser.new_context(
             viewport={"width": viewport[0], "height": viewport[1]}
         )
         page = self.context.new_page()
+        schema = self.schema if schema is None else schema
         fixture = {
-            "config": config if config is not None else make_config(self.schema),
-            "schema": self.schema,
+            "config": config if config is not None else make_config(schema),
+            "schema": schema,
             "revision": "r1",
             "failLoad": fail_load,
             "failSave": fail_save,
@@ -190,6 +191,41 @@ class SettingsPageBrowserTest(unittest.TestCase):
         provider = provider_select(page)
         self.assertEqual(provider.input_value(), "unmatched/id")
         self.assertEqual(provider.locator('option[value="unmatched/id"]').count(), 1)
+
+    def test_every_native_field_has_one_control_across_all_sections(self):
+        def paths_of(config, parent=""):
+            for key, value in config.items():
+                path = f"{parent}.{key}" if parent else key
+                if isinstance(value, dict):
+                    yield from paths_of(value, path)
+                else:
+                    yield path
+
+        page = self.open()
+        navs = page.locator("#navA button[data-page]")
+        paths = []
+        for index in range(navs.count()):
+            navs.nth(index).click()
+            paths.extend(
+                page.locator("article.field[data-path], .stream-inline input[data-path]")
+                .evaluate_all("fields => fields.map(field => field.dataset.path)")
+            )
+        self.assertCountEqual(paths, list(paths_of(build_defaults(self.schema))))
+
+    def test_native_field_without_a_manual_section_can_be_saved(self):
+        schema = json.loads(json.dumps(self.schema))
+        schema["sys001"]["items"]["ingress"]["items"]["fixture_label"] = {
+            "description": "示例设置", "hint": "用于验证新配置可编辑",
+            "type": "string", "default": "原值",
+        }
+        page = self.open(schema=schema)
+        page.get_by_role("button", name="其他设置").first.click()
+        new_field = field(page, "sys001.ingress.fixture_label")
+        self.assertEqual(new_field.input_value(), "原值")
+        new_field.fill("新值")
+        page.locator("#saveBtn").click()
+        expect(page.locator("#saveBtn")).to_be_disabled()
+        self.assertEqual(self.saves(page)[0]["changes"], {"sys001.ingress.fixture_label": "新值"})
 
     def test_save_sends_only_changed_path(self):
         page = self.open()
