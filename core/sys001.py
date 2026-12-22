@@ -814,6 +814,28 @@ def strip_orphan_empty_meme_json(text: str, user_text: str = "") -> str:
     return text[:match.start()]
 
 
+def public_reply_text(text: str) -> str:
+    """Keep the visible answer when a model prints an internal response wrapper."""
+    public, marker, _ = text.partition("]<]minimax")
+    if marker:
+        text = public.rstrip() or "刚才没能完成操作，请再试一次。"
+    if not text.lstrip().startswith("Skills 规则：本轮是当前主"):
+        return text
+
+    lines = text.splitlines()
+    for index in range(len(lines) - 1, -1, -1):
+        if lines[index].strip() not in {"好，最终回复：", "最终回复："}:
+            continue
+        quoted = lines[index + 1].strip() if index + 1 < len(lines) else ""
+        closing = {"“": "”", '"': '"'}.get(quoted[:1])
+        if closing:
+            end = quoted.find(closing, 1)
+            if end != -1 and (answer := quoted[1:end].strip()):
+                return answer
+        break
+    return "刚才那句没组织好，你再说一遍好吗？"
+
+
 def parse_final_review_decision(value: Any, original_text: str) -> FinalReviewDecision | None:
     """Accept only a small, explicit review contract without hidden markers.
 

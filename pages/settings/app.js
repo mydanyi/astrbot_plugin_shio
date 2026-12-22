@@ -113,7 +113,7 @@ async function mount(settings,providers){
 const PAGES=[
  {id:'scope',name:'范围与工具',title:'范围与工具',sub:'先设置聊天范围，再设置普通群友可用的工具和技能。',sections:[
   {title:'聊天范围',desc:'入口名单不代替 AstrBot 权限；主人身份由 AstrBot 判断。',fields:['ingress.private_allowed_sender_ids','ingress.blocked_sender_ids','ingress.group_allowed_scopes','ingress.group_blocked_scopes']},
-  {title:'普通群友工具与技能',desc:'普通群友的工具和本地技能分别配置；主人和私聊不受这层过滤影响。',fields:['capability_visibility.friendly_sender_ids','capability_visibility.ordinary_capability_names','capability_visibility.ordinary_skill_names']}
+  {title:'普通群友工具与技能',desc:'普通群友的工具和本地技能分别配置；主人、私聊和豁免 QQ 跳过这层过滤。',fields:['capability_visibility.friendly_sender_ids','capability_visibility.ordinary_capability_names','capability_visibility.ordinary_skill_names']}
  ]},
  {id:'wake',name:'唤醒与连发',title:'唤醒与连发',sub:'名称唤醒只在点名时工作；连续消息把同一段话合并成一轮。',sections:[
   {title:'名称唤醒',desc:'识别 AstrBot 已配置的唤醒词；不会自动读取人格名称。',fields:['group.name_wake_mode']},
@@ -150,15 +150,25 @@ const PAGES=[
 ];
 PAGES.forEach(function(page){
  page.sections.forEach(function(sec){
-  sec.fields=sec.fields.map(function(sp){
-   const f=byPath[ROOT+'.'+sp];
-   if(!f) return null;
+  sec.fields=sec.fields.map(function(path){
+   const f=byPath[ROOT+'.'+path];
+   if(!f||f.page) return null;
    f.page=page.id;
    return f;
   }).filter(Boolean);
  });
- page.allFields=page.sections.reduce(function(a,s){return a.concat(s.fields);},[]);
- page.count=page.allFields.length;
+});
+const unassigned=flat.filter(function(f){return !f.page;});
+if(unassigned.length){
+ const id='additional';
+ unassigned.forEach(function(f){f.page=id;});
+ PAGES.push({
+  id:id,name:'其他设置',title:'其他设置',sub:'这些设置也可以从 AstrBot 的齿轮入口修改。',
+  sections:[{title:'插件设置',fields:unassigned}]
+ });
+}
+PAGES.forEach(function(page){
+ page.count=page.sections.reduce(function(count,sec){return count+sec.fields.length;},0);
 });
 const STREAM_OF={
  'sys001.group.name_semantic_provider_id':'sys001.group.name_semantic_streaming',
@@ -167,7 +177,15 @@ const STREAM_OF={
  'sys001.presentation.model_segment_provider_id':'sys001.presentation.model_segment_streaming',
  'sys001.character_dialogue.preparation.provider_id':'sys001.character_dialogue.preparation.streaming'
 };
-const EMBEDDED=new Set(Object.keys(STREAM_OF).map(function(k){return STREAM_OF[k];}));
+Object.entries(STREAM_OF).forEach(function([path,streamPath]){
+ const provider=byPath[path];
+ const stream=byPath[streamPath];
+ if(!provider||provider.s!=='provider'||!stream||stream.t!=='bool'||
+    JSON.stringify(provider.conds)!==JSON.stringify(stream.conds)){
+  delete STREAM_OF[path];
+ }
+});
+const EMBEDDED=new Set(Object.values(STREAM_OF));
 function clone(o){return o===undefined?undefined:JSON.parse(JSON.stringify(o));}
 function sameValue(a,b){return JSON.stringify(a)===JSON.stringify(b);}
 const defaults={};
@@ -317,8 +335,8 @@ const LIST_NOTES={
  'sys001.ingress.group_allowed_scopes':'留空 = 不限制群聊范围；自然参与需单独配置。',
  'sys001.ingress.group_blocked_scopes':'对普通群友优先于允许群号；主人不受此项限制。',
  'sys001.group.natural_group_scopes':'留空 = 不参与任何群；主人也须在本项指定的群。',
- 'sys001.capability_visibility.friendly_sender_ids':'留空 = 没有工具过滤豁免；豁免不会变成主人。',
- 'sys001.capability_visibility.ordinary_capability_names':'填写工具的精确名称。知识库搜索和下方的本地技能单独配置。',
+ 'sys001.capability_visibility.friendly_sender_ids':'留空 = 所有普通群友都按此处配置过滤。',
+ 'sys001.capability_visibility.ordinary_capability_names':'填写工具的精确名称。AstrBot 已提供的知识库搜索会保留。',
  'sys001.capability_visibility.ordinary_skill_names':'填写本地技能目录名，例如 public-faq。每项只允许读取该技能的 SKILL.md。'
 };
 function listEmpty(path){
