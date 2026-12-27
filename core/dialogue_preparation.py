@@ -10,12 +10,14 @@ from __future__ import annotations
 import json
 import re
 import time
+from importlib import import_module
 
 from astrbot.api import logger
 from astrbot.core.agent.message import TextPart
 from astrbot.builtin_stars.astrbot.group_chat_context import GROUP_HISTORY_HEADER
 from .natural_context import (
     attribution_for_turn, format_natural_attribution, natural_participation_context,
+    resolve_official_persona,
 )
 
 _MEMORY_MARKER = re.compile(r"<RAG-Faiss-Memory>(.*?)</RAG-Faiss-Memory>", re.DOTALL)
@@ -511,9 +513,17 @@ async def _plan_knowledge(query, parts, context, event, run_bounded):
     async def _retrieve():
         try:
             # Reuse the official per-session KB selection and retrieval contract.
-            from astrbot.core.tools.knowledge_base_tools import retrieve_knowledge_base
+            module_path = "astrbot.core.astr_agent_runtime.tools.knowledge_base_tools"
+            try:
+                knowledge_base = import_module(module_path)
+            except ModuleNotFoundError as exc:
+                if not exc.name or not (
+                    exc.name == module_path or module_path.startswith(exc.name + ".")
+                ):
+                    raise
+                knowledge_base = import_module("astrbot.core.tools.knowledge_base_tools")
 
-            result = await retrieve_knowledge_base(
+            result = await knowledge_base.retrieve_knowledge_base(
                 query=query, umo=event.unified_msg_origin, context=context
             )
         except Exception:
@@ -543,13 +553,8 @@ async def prepare_dialogue_turn(settings, *, context, event, request, snapshot, 
 
     async def _persona():
         config = context.get_config(umo=event.unified_msg_origin) or {}
-        _, persona, _, _ = await context.persona_manager.resolve_selected_persona(
-            umo=event.unified_msg_origin,
-            conversation_persona_id=getattr(
-                getattr(request, "conversation", None), "persona_id", None
-            ),
-            platform_name=event.get_platform_name(),
-            provider_settings=config.get("provider_settings", {}),
+        persona = await resolve_official_persona(
+            context, event, getattr(request, "conversation", None)
         )
         if isinstance(persona, dict):
             names = config.get("kb_names", [])

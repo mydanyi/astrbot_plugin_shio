@@ -100,12 +100,13 @@ class DocumentationContractTests(unittest.TestCase):
         version = re.search(r'^version: "([^"]+)"$', metadata, re.MULTILINE)
         self.assertIsNotNone(version)
         self.assertIn(version.group(1), (ROOT / "README.md").read_text(encoding="utf-8"))
-        self.assertIn('astrbot_version: ">=4.27.4,<=4.28.2"', metadata)
+        self.assertIn('astrbot_version: ">=4.27.4,<5"', metadata)
         self.assertIn("- aiocqhttp", metadata)
 
         compatibility = (DOCS / "COMPATIBILITY.md").read_text(encoding="utf-8")
         self.assertIn(version.group(1), compatibility)
         self.assertIn("4.27.4", compatibility)
+        self.assertIn("4.30.5", compatibility)
         self.assertIn("aiocqhttp", compatibility)
 
     def test_release_version_is_stable_semver(self) -> None:
