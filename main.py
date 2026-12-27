@@ -44,7 +44,7 @@ from .core.natural_context import (
     project_natural_evidence_inputs,
     NaturalAttributionBinding, attribution_for_turn, capture_group_context,
     decision_history, format_natural_attribution, natural_participation_context,
-    official_reference, probability,
+    official_reference, probability, same_speaker_continuation,
 )
 from .core.sys001 import (
     ALL_GROUP_USERS_CAPABILITY_NAMES,
@@ -2737,6 +2737,13 @@ class ShioPlugin(Star):
                     latest_review_reference = attribution_text
                 event.set_extra(REVIEW_REFERENCE_EXTRA, latest_review_reference)
                 _project_natural_observer_request(req, snapshot, attribution)
+            batch = event.get_extra("shio.sys001.batch", ())
+            if (natural_boundary and isinstance(batch, tuple) and len(batch) >= 2
+                    and isinstance(batch[-1], _BatchMessage) and batch[-1].event is event
+                    and isinstance(batch[-2], _BatchMessage)):
+                continuation = same_speaker_continuation(batch[-2].snapshot, snapshot)
+                if continuation:
+                    req.extra_user_content_parts.append(TextPart(text=continuation).mark_as_temp())
             await self._attach_followup_images(event, snapshot, req)
         except BaseException:
             if isinstance(fence, ActiveEventFence):

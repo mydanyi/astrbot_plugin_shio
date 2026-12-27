@@ -162,6 +162,47 @@ def _batch_item(event, snapshot):
     return cls(event, snapshot, mandatory=False, component_facts=(), history_row_id=None)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize('case', ['same-sender', 'same-nickname-different-sender', 'other-message-between', 'direct'])
+async def test_adjacent_same_sender_has_temporary_speaker_evidence(case):
+    earlier, previous = _natural_event('earlier-dog', '自从买了个怀炉，我天天去遛狗。')
+    latest, current = _natural_event('current-dog', '原来冬天根本就不高兴遛')
+    plugin, _ = _plugin(prep='off')
+    if case == 'same-nickname-different-sender':
+        previous = replace(previous, sender_id='u2')
+    if case == 'direct':
+        current = replace(current, origin='direct')
+        latest.set_extra(_turn_key(), current)
+    batch = [_batch_item(earlier, previous)]
+    if case == 'other-message-between':
+        intervening, third = _natural_event('between', '我家狗很喜欢出去。')
+        batch.append(_batch_item(intervening, replace(third, sender_id='u2')))
+    batch.append(_batch_item(latest, current))
+    latest.set_extra('shio.sys001.batch', tuple(batch))
+    request, _, _ = req()
+    request.prompt = current.message_text
+    before = await _persisted_text(request)
+
+    await plugin.attach_turn_and_project_capabilities(latest, request)
+    assembled = await request.assemble_context()
+    heading = '[Shio 同一发言者的连续原话]'
+    evidence = [part['text'] for part in assembled['content']
+                if part.get('type') == 'text' and heading in part.get('text', '')]
+    if case == 'same-sender':
+        assert len(evidence) == 1
+        text = evidence[0]
+        assert '省略主语' in text and '动作的对象' in text
+        data = json.loads(text.split('原话JSON=', 1)[1])
+        assert data == {'sender_id': 'u1',
+                        'earlier': '自从买了个怀炉，我天天去遛狗。',
+                        'current': '原来冬天根本就不高兴遛'}
+    else:
+        assert not evidence
+    assert request.prompt == '原来冬天根本就不高兴遛'
+    assert await _persisted_text(request) == before
+    assert latest.sent == []
+
+
 async def _persisted_text(request):
     assembled = await request.assemble_context()
     runtime = agent_message.bind_checkpoint_messages([*request.contexts, assembled])
