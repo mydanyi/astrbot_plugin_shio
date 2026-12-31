@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 from copy import deepcopy
 from dataclasses import dataclass
+from inspect import Parameter, signature
 from math import isfinite
 from typing import Any
 
@@ -382,6 +383,23 @@ def capture_group_context(context: Any, event: Any) -> None:
         event.set_extra(CONTEXT_EXTRA, result)
 
 
+async def resolve_official_persona(context: Any, event: Any, conversation: Any):
+    """Read the persona selected by AstrBot before or after session overrides."""
+    resolve = context.persona_manager.resolve_selected_persona
+    parameters = signature(resolve).parameters
+    umo = event.unified_msg_origin
+    options = {"umo": umo, "platform_name": event.get_platform_name()}
+    if "conversation_persona_id" in parameters or any(
+        parameter.kind == Parameter.VAR_KEYWORD for parameter in parameters.values()
+    ):
+        options["conversation_persona_id"] = getattr(conversation, "persona_id", None)
+        options["provider_settings"] = (context.get_config(umo=umo) or {}).get(
+            "provider_settings", {}
+        )
+    _, persona, *_ = await resolve(**options)
+    return persona
+
+
 async def official_reference(context: Any, event: Any, cutoff: float) -> dict:
     """Resolve the real selected persona without creating a conversation.
 
@@ -409,12 +427,7 @@ async def official_reference(context: Any, event: Any, cutoff: float) -> dict:
     except (AttributeError, TypeError, ValueError):
         pass
     try:
-        _, persona, _, _ = await context.persona_manager.resolve_selected_persona(
-            umo=event.unified_msg_origin,
-            conversation_persona_id=getattr(conversation, 'persona_id', None),
-            platform_name=event.get_platform_name(),
-            provider_settings=context.get_config(umo=event.unified_msg_origin).get('provider_settings', {}),
-        )
+        persona = await resolve_official_persona(context, event, conversation)
         if persona and isinstance(persona.get('prompt'), str):
             result['persona'] = persona['prompt']
     except (AttributeError, KeyError, TypeError, ValueError):

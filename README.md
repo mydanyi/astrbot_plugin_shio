@@ -9,7 +9,7 @@
 从第一次打招呼，到熟悉彼此的日常。
 
 [![版本](https://img.shields.io/badge/Shio-0.5.24-6d7fe8)](https://github.com/mydanyi/astrbot_plugin_shio/releases/latest)
-[![AstrBot](https://img.shields.io/badge/AstrBot-4.27.4–4.28.2-52b9b2)](https://github.com/AstrBotDevs/AstrBot)
+[![AstrBot](https://img.shields.io/badge/AstrBot-4.27.4%2B%20%284.x%29-52b9b2)](https://github.com/AstrBotDevs/AstrBot)
 [![许可](https://img.shields.io/badge/License-MIT-f0bc68)](LICENSE)
 
 [开始使用](#开始使用) · [设置指南](docs/SETTINGS_GUIDE.md) · [常见问题](docs/TROUBLESHOOTING.md) · [架构图](#一张图看懂星汐) · [下载](https://github.com/mydanyi/astrbot_plugin_shio/releases/latest)
@@ -79,7 +79,7 @@
 
 ## 开始使用
 
-当前版本 **0.5.24**，支持 **QQ / OneBot v11（aiocqhttp）**，AstrBot 版本范围为 **4.27.4–4.28.2**。
+当前版本 **0.5.24**，支持 **QQ / OneBot v11（aiocqhttp）**，适用于 **AstrBot 4.27.4 起的 4.x 版本**。已验证的版本与功能见[兼容说明](docs/COMPATIBILITY.md)。
 
 1. 在 AstrBot 中接好 QQ、聊天模型与人格，确认基础对话正常。
 2. 打开插件管理，通过仓库地址安装：`https://github.com/mydanyi/astrbot_plugin_shio`。也可以从 [Releases](https://github.com/mydanyi/astrbot_plugin_shio/releases/latest) 下载 ZIP 安装包。

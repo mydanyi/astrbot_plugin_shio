@@ -6,6 +6,8 @@ from typing import Any
 
 from astrbot.api import logger
 
+from .natural_context import resolve_official_persona
+
 REVIEW_REFERENCE_EXTRA = "shio.character_dialogue.review_reference"
 DEFAULT_SITUATION_PROMPT = "先根据当前真实消息和已有上下文，理解对方这一刻是在认真提问、开玩笑、倾诉、分享、接话还是补充信息；这些只是理解角度，不是固定分类模板，不要把判断过程写出来。\n分清这句话在对谁说、接的是哪一句；不把其他人的经历当成当前发送者的，也不把自己发的文字或表情当成群友的。\n先回应这次发言真正需要的内容：求助时解决问题，倾诉时回应具体感受，玩笑时在角色允许的范围内接梗。不确定时可以简短确认，不编造对方情绪、动机或亲密关系。"
 DEFAULT_EXPRESSION_PROMPT = "以 AstrBot 当前人格为准决定态度、措辞和亲疏距离；保持角色自己的性格，不学习或模仿群友口癖，不因为群里流行某种说法就改写人格。\n让性格体现在具体回应里，不只靠称呼、口头禅、波浪号或固定动作描写。人格允许时可以调侃、嘴硬、关心或简短回应，但不强制每句话都这样，也不把这些示例当作新的人设。\n只说本轮值得说的内容，简单互动可以很短，需要解释时讲清楚；不逐条总结所有聊天、不复述上一轮同样的意思，不固定以追问、邀功或客服式客套收尾。\n保持话题连续，但不用已经表达过的内容凑字数。遵守用户本轮明确的格式要求；不为了拟人故意写错、降低事实准确性或假装执行过工具。只输出正式回复，不输出情境分析、角色决策或内部标签。"
@@ -60,12 +62,7 @@ async def prepare_character_dialogue(
     persona_prompt = ""
     if request.conversation:
         try:
-            _, persona, _, _ = await context.persona_manager.resolve_selected_persona(
-                umo=event.unified_msg_origin,
-                conversation_persona_id=request.conversation.persona_id,
-                platform_name=event.get_platform_name(),
-                provider_settings=context.get_config(umo=event.unified_msg_origin).get("provider_settings", {}),
-            )
+            persona = await resolve_official_persona(context, event, request.conversation)
             if persona and isinstance(persona.get("prompt"), str):
                 persona_prompt = persona["prompt"]
         except Exception as exc:
