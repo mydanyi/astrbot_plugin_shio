@@ -51,7 +51,7 @@
           "natural_no_action_backoff_base_seconds": {"description": "不参与后等待（秒）", "hint": "范围 1–300，默认 2 秒；决定不参与后，至少等多久再判断新消息。不同于回复冷却，不计回复次数。", "type": "int", "default": 2, "condition": {"natural_participation_enabled": true}},
           "natural_no_action_backoff_max_seconds": {"description": "不参与最长等待（秒）", "hint": "范围 1–3600，默认 30 秒；连续不参与时逐渐延长至此上限。小于起始等待时按起始值生效。", "type": "int", "default": 30, "condition": {"natural_participation_enabled": true}},
           "continuous_window_enabled": {"description": "合并连续消息", "hint": "第一条也等待。同人的直接提问和补充可合并；不同人直接 @ 则分别排队回复。群聊自然交流可多人合并，私聊合并当前对方的连续文本。", "type": "bool", "default": true},
-          "continuous_window_seconds": {"description": "连续消息等待（秒）", "hint": "范围 1–60，默认 3 秒；自然交流每来一条文本重新等待。直接提问只由该提问者的补充延长，他人闲聊不延长。数值越大，首条回复等待越久。", "type": "int", "default": 3, "condition": {"continuous_window_enabled": true}},
+          "continuous_window_seconds": {"description": "连续消息等待（秒）", "hint": "范围 1–60 秒，默认 3 秒。群聊首条最多等 3 秒，同一人连续补充时逐次缩短 1 秒，最短 1 秒。其他人的闲聊不延长直接提问的等待。私聊沿用设置值。", "type": "int", "default": 3, "condition": {"continuous_window_enabled": true}},
           "continuous_window_max_scopes": {"description": "同时等待的会话数", "hint": "范围 1–256，默认 128；包括等待连续消息的群聊和私聊，不是群人数或单轮消息数。", "type": "int", "default": 128, "condition": {"continuous_window_enabled": true}}
         }
       },
@@ -60,17 +60,17 @@
         "hint": "独立的拟人聊天模块：保留 AstrBot 现有人格，结合本轮语境组织回应，不学习群友话术。关闭后不添加这些指导；不改自然参与、主人语气、工具权限、分段或配图设置。",
         "type": "object",
         "items": {
-          "enabled": {"description": "启用角色化自然表达", "hint": "默认关闭。开启后在现有正式回复请求中添加指导，群聊和私聊均适用；表达指导本身不额外调用模型，只有单独开启下方“回复准备”时才会额外发起一次准备调用。表达效果仍取决于当前人格、上下文和聊天模型。", "type": "bool", "default": false},
+          "enabled": {"description": "启用角色化自然表达", "hint": "默认关闭。开启后在现有正式回复请求中添加指导，群聊和私聊均适用；表达指导本身不额外调用模型，只有单独开启下方“回复准备”时才可能调用准备模型。表达效果仍取决于当前人格、上下文和聊天模型。", "type": "bool", "default": false},
           "situation_prompt": {"description": "情境理解指导", "hint": "帮助模型理解这次是在提问、接梗还是倾诉。默认规则可直接查看和编辑；留空不添加本项，可用恢复默认按钮找回。不会改变参与判断或消息合并。", "type": "text", "default": "先根据当前真实消息和已有上下文，理解对方这一刻是在认真提问、开玩笑、倾诉、分享、接话还是补充信息；这些只是理解角度，不是固定分类模板，不要把判断过程写出来。\n分清这句话在对谁说、接的是哪一句；不把其他人的经历当成当前发送者的，也不把自己发的文字或表情当成群友的。\n先回应这次发言真正需要的内容：求助时解决问题，倾诉时回应具体感受，玩笑时在角色允许的范围内接梗。不确定时可以简短确认，不编造对方情绪、动机或亲密关系。", "condition": {"enabled": true}},
           "expression_prompt": {"description": "角色表达指导", "hint": "指导怎样按既有人格自然回应，不是新的人格设定。默认规则可直接查看和编辑；留空不添加本项，可用恢复默认按钮找回。长短随内容，不在这里指定气泡数量。", "type": "text", "default": "以 AstrBot 当前人格为准决定态度、措辞和亲疏距离；保持角色自己的性格，不学习或模仿群友口癖，不因为群里流行某种说法就改写人格。\n让性格体现在具体回应里，不只靠称呼、口头禅、波浪号或固定动作描写。人格允许时可以调侃、嘴硬、关心或简短回应，但不强制每句话都这样，也不把这些示例当作新的人设。\n只说本轮值得说的内容，简单互动可以很短，需要解释时讲清楚；不逐条总结所有聊天、不复述上一轮同样的意思，不固定以追问、邀功或客服式客套收尾。\n保持话题连续，但不用已经表达过的内容凑字数。遵守用户本轮明确的格式要求；不为了拟人故意写错、降低事实准确性或假装执行过工具。只输出正式回复，不输出情境分析、角色决策或内部标签。", "condition": {"enabled": true}},
           "preserve_character_in_review": {"description": "审核时参考角色表达", "hint": "仅在本模块和“发送前审核”都开启时生效。向审核提供当前人格和表达指导，避免无理由抹平角色语气；不会放宽审核规则或自动开启审核。可能增加审核输入长度，但不增加调用次数。", "type": "bool", "default": true, "condition": {"enabled": true}},
           "preparation": {
             "description": "回复准备",
-            "hint": "独立且默认关闭的额外准备步骤：在正式回复前，用所选完整人格和近期真实上下文额外进行一次无工具判断。区分角色生活互动与现实工具任务，不把 QQ 群当成角色世界的物理限制；仅剔除本轮临时记忆，不删除数据库内容；涉及知识库文档的事实问题会实际调用官方知识库检索。旧配置没有此开关时不会新增这次调用。",
+            "hint": "默认关闭。使用默认指导时，群聊单独 @ 机器人的简单问候可在本地判断。其他情况由辅助模型结合完整人格和近期上下文判断。区分角色生活互动与现实工具任务，不把 QQ 群当成角色世界的物理限制；仅剔除本轮临时记忆，不删除数据库内容；涉及知识库文档的事实问题会实际调用官方知识库检索。旧配置没有此开关时不会新增这次调用。",
             "type": "object",
             "condition": {"enabled": true},
             "items": {
-              "enabled": {"description": "启用回复准备", "hint": "默认关闭。开启后在正式回复前额外进行一次无工具判断，使用所选完整人格与近期真实上下文；仅涉及知识库文档的事实问题才实际检索官方知识库，并尊重官方知识库的全局或会话选择。只排除本轮临时记忆，不删除数据库内容。旧配置无此开关时不会新增调用。", "type": "bool", "default": false},
+              "enabled": {"description": "启用回复准备", "hint": "默认关闭。默认指导下的单句群聊 @ 问候可省去一次辅助模型调用。带追问、引用或图片时仍结合完整人格与近期上下文判断，仅涉及知识库文档的事实问题才实际检索官方知识库，并尊重官方知识库的全局或会话选择。只排除本轮临时记忆，不删除数据库内容。旧配置无此开关时不会新增调用。", "type": "bool", "default": false},
               "provider_id": {"description": "准备判断模型", "hint": "选择这次准备判断使用的模型；留空时使用当前会话模型。不改变正式主模型设置。", "type": "string", "default": "", "_special": "select_provider", "condition": {"enabled": true}},
               "streaming": {"description": "流式调用准备模型", "hint": "紧邻模型选择。关闭使用非流式，开启使用流式，两者二选一；无论哪种方式都需完整接收结果后才继续，与正式主模型设置互不影响。", "type": "bool", "default": false, "condition": {"enabled": true}},
               "timeout_seconds": {"description": "准备总时限（秒）", "hint": "覆盖判断与知识库检索的总时限，默认 30 秒。完成即继续；判断与检索共用总时限，超时放弃本轮准备并走原有回复。", "type": "int", "default": 30, "condition": {"enabled": true}},

@@ -15,7 +15,7 @@ import re
 import secrets
 import time
 from collections.abc import AsyncGenerator
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from math import isfinite
 from typing import Any
 
@@ -153,6 +153,8 @@ class _BatchScopeState:
     current: tuple[_BatchMessage, ...] = ()
     current_watermark_id: str = ""
     current_watermark_token: object | None = None
+    delivery_token: object | None = None
+    natural_delivery: bool = False
     active_boundary: _BoundaryReservation | None = None
     boundary_queue: tuple[_BoundaryReservation, ...] = ()
     boundary_sequence: int = 0
@@ -649,9 +651,18 @@ class ShioPlugin(Star):
         return _BatchMessage(
             event, snapshot, mandatory, self._batch_component_facts(event),
             self._batch_history_row_id(event),
-            asyncio.get_running_loop().time() + (self._continuous_settings()[1] if self._continuous_settings()[0] else 0),
             followup_images=followup_images,
         )
+
+    @staticmethod
+    def _group_wait_seconds(state: _BatchScopeState, sender: str, seconds: float) -> float:
+        earlier = state.boundary_queue[-1].earlier_tokens if state.boundary_queue else ()
+        delay = min(3.0, seconds)
+        for previous in reversed(state.waiting):
+            if delay <= 1 or previous.token in earlier or previous.snapshot.sender_id != sender:
+                break
+            delay -= 1
+        return delay
 
     @staticmethod
     def _waiting_prefix(waiting: tuple[_BatchMessage, ...]) -> tuple[tuple[_BatchMessage, ...], _BatchMessage, float]:
@@ -751,6 +762,10 @@ class ShioPlugin(Star):
                 state.current_watermark_token = item.token
                 event.set_extra("shio.sys001.batch_watermark_token", item.token)
                 return (state.current, mandatory, state.generation, item.token)
+            if enabled:
+                if not snapshot.is_private:
+                    seconds = self._group_wait_seconds(state, snapshot.sender_id, seconds)
+                item = replace(item, wait_until=now + seconds)
             state.waiting = (*state.waiting, item)
             state.waiting_deadline = self._waiting_prefix(state.waiting)[2]
             state.wakeup.set()
@@ -889,46 +904,62 @@ class ShioPlugin(Star):
                 # contenders, so they each re-compete under the scope lock.
                 self._batch_capacity_event = asyncio.Event()
 
+    async def _wait_for_delivery(self, scope: str, token: object) -> bool:
+        while not getattr(self, "_batch_terminated", False):
+            state = self._batch_states().get(scope)
+            if state is None or state.delivery_token is None or state.delivery_token is token:
+                return True
+            await state.wakeup.wait()
+        return False
+
+    def _wake_batch(self, scope: str, state: _BatchScopeState) -> None:
+        state.wakeup.set()
+        state.wakeup = asyncio.Event()
+        if (
+            not state.current and not state.waiting and not state.boundary_queue
+            and state.active_boundary is None and state.delivery_token is None
+        ):
+            self._batch_states().pop(scope, None)
+            self._batch_release_capacity()
+
     async def _batch_mark_terminal(
         self, scope: str, message_id: str, generation: int | None,
-        watermark_token: object | None = None,
+        watermark_token: object | None = None, *, delivery_origin: str | None = None,
     ) -> None:
         if not scope or not message_id or not isinstance(generation, int):
             return
         async with self._batch_lock(scope):
             state = self._batch_states().get(scope)
-            boundary = state.active_boundary if state is not None else None
+            if state is None:
+                return
+            # The next batch may already own a newer generation.
+            if watermark_token is not None and state.delivery_token is watermark_token:
+                if delivery_origin is None:
+                    state.delivery_token = None
+                    state.natural_delivery = False
+                    self._wake_batch(scope, state)
+                return
+            if state.generation != generation:
+                return
+            boundary = state.active_boundary
             if (
-                boundary is not None
-                and state.generation == generation
-                and boundary.message_id == message_id
+                boundary is not None and boundary.message_id == message_id
                 and (watermark_token is None or boundary.token is watermark_token)
             ):
                 state.active_boundary = None
-                state.wakeup.set()
-                state.wakeup = asyncio.Event()
-                if not state.current and not state.waiting and not state.boundary_queue:
-                    self._batch_states().pop(scope, None)
-                    self._batch_release_capacity()
-                return
-            if (
-                state is None
-                or state.generation != generation
-                or state.current_watermark_id != message_id
-                or (watermark_token is not None and state.current_watermark_token is not watermark_token)
+            elif (
+                state.current_watermark_id == message_id
+                and (watermark_token is None or state.current_watermark_token is watermark_token)
             ):
+                state.current = ()
+                state.current_watermark_id = ""
+                state.current_watermark_token = None
+            else:
                 return
-            state.current = ()
-            state.current_watermark_id = ""
-            state.current_watermark_token = None
-            state.wakeup.set()
-            state.wakeup = asyncio.Event()
-            # A queued boundary has already arrived in this same scope.  Keep
-            # its opaque reservation until the boundary can take the owner;
-            # otherwise a later text could create a fresh state and cross it.
-            if not state.waiting and state.active_boundary is None and not state.boundary_queue:
-                self._batch_states().pop(scope, None)
-                self._batch_release_capacity()
+            if delivery_origin is not None:
+                state.delivery_token = watermark_token
+                state.natural_delivery = delivery_origin == "natural"
+            self._wake_batch(scope, state)
 
     def _retire_batch_event(self, event: Any) -> None:
         """Retire one drained event from batch scope state.
@@ -948,6 +979,11 @@ class ShioPlugin(Star):
         if state is None:
             return
         changed = False
+        delivery = event.get_extra("shio.sys001.batch_watermark_token", None)
+        if delivery is not None and state.delivery_token is delivery:
+            state.delivery_token = None
+            state.natural_delivery = False
+            changed = True
         new_waiting = tuple(
             item for item in state.waiting if item.event is not event
         )
@@ -979,18 +1015,8 @@ class ShioPlugin(Star):
             if len(new_queue) != len(state.boundary_queue):
                 state.boundary_queue = new_queue
                 changed = True
-        if not changed:
-            return
-        state.wakeup.set()
-        state.wakeup = asyncio.Event()
-        if (
-            not state.current
-            and not state.waiting
-            and not state.boundary_queue
-            and state.active_boundary is None
-        ):
-            self._batch_states().pop(scope, None)
-            self._batch_release_capacity()
+        if changed:
+            self._wake_batch(scope, state)
 
     def _settings(self) -> dict[str, Any]:
         config = getattr(self, "config", {})
@@ -2471,7 +2497,16 @@ class ShioPlugin(Star):
             lifecycle.begin_request()
         if snapshot.origin == "natural":
             try:
+                state = self._batch_states().get(snapshot.scope)
+                recheck = state is not None and state.natural_delivery
                 natural_decision = await self._decide_natural_participation(event, snapshot)
+                if recheck and natural_decision in {"REPLY", "NO_ACTION"}:
+                    # Count the previous visible reply before promoting its successor.
+                    if (
+                        not await self._wait_for_delivery(snapshot.scope, watermark_token)
+                        or not await self._natural_gate_allows(snapshot.scope)
+                    ):
+                        natural_decision = "WAIT"
             except asyncio.CancelledError:
                 self._retire_unstarted_natural_candidate(event, snapshot)
                 raise
@@ -2745,6 +2780,9 @@ class ShioPlugin(Star):
                 if continuation:
                     req.extra_user_content_parts.append(TextPart(text=continuation).mark_as_temp())
             await self._attach_followup_images(event, snapshot, req)
+            token = event.get_extra("shio.sys001.batch_watermark_token")
+            if token is not None and not await self._wait_for_delivery(snapshot.scope, token):
+                event.stop_event()
         except BaseException:
             if isinstance(fence, ActiveEventFence):
                 fence.discard(event)
@@ -3286,17 +3324,16 @@ class ShioPlugin(Star):
         event.set_extra(SYS001_FINAL_AGENT_OBSERVATION_EXTRA, observation)
         if observation.outcome in {"final_text", "final_image"}:
             self._set_natural_reply_pending(event, snapshot, observation)
-            # A Reply/media event has no ordinary text cadence to carry it to
-            # RespondStage.  Its public final-response hook is therefore the
-            # first terminal signal for that official boundary.  Text batches
-            # keep their existing RespondStage/cadence ordering: releasing
-            # them here would let a same-scope request overtake visible send.
             if self._has_official_boundary_component(event):
+                # Media can finish without a decorate hook. Release preparation
+                # here and leave visible send completion to AfterMessageSent.
+                token = event.get_extra("shio.sys001.batch_watermark_token")
+                if not await self._wait_for_delivery(snapshot.scope, token):
+                    return
                 await self._batch_mark_terminal(
-                    snapshot.scope,
-                    snapshot.message_id,
-                    event.get_extra("shio.sys001.batch_generation"),
-                    event.get_extra("shio.sys001.batch_watermark_token"),
+                    snapshot.scope, snapshot.message_id,
+                    event.get_extra("shio.sys001.batch_generation"), token,
+                    delivery_origin=snapshot.origin if token is not None and not snapshot.is_private else None,
                 )
             if observation.outcome == "final_text":
                 await self._record_master_alert_terminal(event, snapshot, success=True, terminal_reason="")
@@ -3560,6 +3597,25 @@ class ShioPlugin(Star):
             event.clear_result()
             event.set_extra("shio.sys001.intermediate_draft_suppressed", True)
             return
+
+        # Only a reviewed final reply can hand the scope to the next request.
+        token = event.get_extra("shio.sys001.batch_watermark_token")
+        if (
+            token is not None and not snapshot.is_private
+            and isinstance(lifecycle, TurnLifecycle)
+            and isinstance(observation, FinalAgentObservation)
+            and observation.outcome in {"final_text", "final_image"}
+            and getattr(result, "result_content_type", None) is ResultContentType.LLM_RESULT
+        ):
+            if not await self._wait_for_delivery(snapshot.scope, token):
+                event.clear_result()
+                event.stop_event()
+                return
+            await self._batch_mark_terminal(
+                snapshot.scope, snapshot.message_id,
+                event.get_extra("shio.sys001.batch_generation"), token,
+                delivery_origin=snapshot.origin,
+            )
 
     @filter.on_decorating_result(priority=-99998)
     async def layout_text_components(self, event: AstrMessageEvent) -> None:
@@ -4445,6 +4501,8 @@ class ShioPlugin(Star):
         self._natural_terminated = True
         self._continuous_terminated = True
         self._batch_terminated = True
+        for state in self._batch_states().values():
+            state.wakeup.set()
         image_followup = getattr(self, "_image_followup", None)
         if image_followup is not None:
             image_followup.close()

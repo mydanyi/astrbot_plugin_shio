@@ -368,6 +368,32 @@ def _scan_parts(parts):
     return "\n".join(_select_frozen(frozen_items)), candidates, memories
 
 
+_GREETING = re.compile(
+    r"(?:你好|您好|嗨|哈喽|早安|早上好|中午好|下午好|晚上好|晚安|在吗|在不在|醒醒|睡了吗|睡了没)"
+    r"[啊呀啦哦嘛呢哇]?[，,！!？?~～。\s]*"
+    r"(?:(?:我的|我家(?:的)?)?(?:小可爱|小笨蛋|笨蛋|小家伙|小宝贝|宝贝|亲爱的)[！!？?~～。]*)?"
+)
+
+
+def _direct_greeting(settings, event, request, snapshot):
+    """Only a standalone text @ can bypass the memory/knowledge decision."""
+    if (getattr(snapshot, "origin", "") != "direct" or snapshot.is_private
+            or not snapshot.at_self or snapshot.at_targets != (snapshot.self_id,)
+            or snapshot.reply_message_id or snapshot.reply_to_self
+            or settings.get("prompt", DEFAULT_PREPARATION_PROMPT) != DEFAULT_PREPARATION_PROMPT):
+        return False
+    text = snapshot.message_text.strip()
+    if (len(text) > 32 or not _GREETING.fullmatch(text)
+            or (request.prompt or "").strip() != text):
+        return False
+    batch = event.get_extra("shio.sys001.batch", ())
+    return (
+        isinstance(batch, tuple) and len(batch) == 1 and batch[0].event is event
+        and not batch[0].followup_images and bool(batch[0].component_facts)
+        and all(c["type"] in ("at", "plain") for c in batch[0].component_facts)
+    )
+
+
 def _build_prompt(settings, persona_prompt, local_time, scene_context, master_style,
                   request_prompt, dialogue, frozen, candidates, kb_names, tool_catalog,
                   character_guidance, master_roleplay_guidance):
@@ -405,7 +431,6 @@ def _build_prompt(settings, persona_prompt, local_time, scene_context, master_st
         "scene 不是 factual 时 knowledge_query 必须是空字符串。",
         "keep_memories 必须是非布尔整数、唯一、在候选范围内；都不保留时给 []。",
         "",
-        "当前本地时间：%s" % local_time,
         "全局已配置知识库（实际选择以官方会话配置为准）：%s" % json.dumps(kb_names, ensure_ascii=False),
         "",
         "【本轮实际可见工具（只用于理解现实任务，不执行）】",
@@ -414,6 +439,7 @@ def _build_prompt(settings, persona_prompt, local_time, scene_context, master_st
         "【完整角色人格】",
         persona_prompt,
         "",
+        "当前本地时间：%s" % local_time,
         "【本轮角色与关系上下文】",
         scene_context,
     ]
@@ -584,33 +610,37 @@ async def prepare_dialogue_turn(settings, *, context, event, request, snapshot, 
     if attribution:
         scene_facts = "%s\n%s" % (scene_facts, attribution)
 
-    prompt = _build_prompt(
-        settings,
-        persona_prompt,
-        local_time,
-        scene_facts,
-        master_style,
-        _clip(getattr(request, "prompt", ""), _MAX_SCENE_CHARS),
-        _recent_dialogue(getattr(request, "contexts", None)),
-        frozen,
-        candidates,
-        kb_names,
-        _tool_catalog(request),
-        character_guidance,
-        _MASTER_ROLEPLAY_GUIDANCE if snapshot.is_master and not is_natural else "",
-    )
-
-    response = await invoke(prompt)
-    shown_count = min(len(candidates), _MAX_CANDIDATES)
-    decision = _parse_decision(_response_text(response), shown_count)
-    if decision is None:
-        logger.info(
-            "dialogue_prepare status=%s scene=none elapsed=%.2f candidates=%d",
-            "unavailable" if response is None else "invalid",
-            time.monotonic() - started,
-            len(candidates),
+    local = _direct_greeting(settings, event, request, snapshot)
+    if local:
+        decision = {"scene": "roleplay", "keep": [], "query": ""}
+    else:
+        prompt = _build_prompt(
+            settings,
+            persona_prompt,
+            local_time,
+            scene_facts,
+            master_style,
+            _clip(getattr(request, "prompt", ""), _MAX_SCENE_CHARS),
+            _recent_dialogue(getattr(request, "contexts", None)),
+            frozen,
+            candidates,
+            kb_names,
+            _tool_catalog(request),
+            character_guidance,
+            _MASTER_ROLEPLAY_GUIDANCE if snapshot.is_master and not is_natural else "",
         )
-        return ""
+
+        response = await invoke(prompt)
+        shown_count = min(len(candidates), _MAX_CANDIDATES)
+        decision = _parse_decision(_response_text(response), shown_count)
+        if decision is None:
+            logger.info(
+                "dialogue_prepare status=%s scene=none elapsed=%.2f candidates=%d",
+                "unavailable" if response is None else "invalid",
+                time.monotonic() - started,
+                len(candidates),
+            )
+            return ""
 
     plan = _plan_memory(memories, decision["keep"])
     kb_part, kb_note, completed = await _plan_knowledge(
@@ -733,10 +763,11 @@ async def prepare_dialogue_turn(settings, *, context, event, request, snapshot, 
     request.extra_user_content_parts = updated
 
     logger.info(
-        "dialogue_prepare status=valid scene=%s elapsed=%.2f candidates=%d",
+        "dialogue_prepare status=valid scene=%s elapsed=%.2f candidates=%d path=%s",
         decision["scene"],
         time.monotonic() - started,
         len(candidates),
+        "greeting" if local else "auxiliary",
     )
 
     if is_natural and decision["scene"] in ("role_action", "roleplay", "real_execution"):

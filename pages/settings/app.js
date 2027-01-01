@@ -118,7 +118,7 @@ const PAGES=[
  {id:'wake',name:'唤醒与连发',title:'唤醒与连发',sub:'名称唤醒只在点名时工作；连续消息把同一段话合并成一轮。',sections:[
   {title:'名称唤醒',desc:'识别 AstrBot 已配置的唤醒词；不会自动读取人格名称。',fields:['group.name_wake_mode']},
   {title:'高级：名称判断参数',advanced:true,desc:'仅在“模型判断”时生效；直接匹配不会调用模型。',fields:['group.name_semantic_prompt','group.name_semantic_provider_id','group.name_semantic_streaming','group.name_semantic_fallback_provider_ids','group.name_semantic_timeout_seconds']},
-  {title:'连续消息',desc:'群聊和私聊分别等待与统计；数值越大，首条回复等待越久。',fields:['group.continuous_window_enabled','group.continuous_window_seconds','group.continuous_window_max_scopes']}
+  {title:'连续消息',desc:'群聊首条最多等 3 秒，同一人连续补充时逐次缩短到 1 秒。私聊沿用设置值。',fields:['group.continuous_window_enabled','group.continuous_window_seconds','group.continuous_window_max_scopes']}
  ]},
  {id:'natural',name:'自然参与',title:'自然参与',sub:'没有点名时，Shio 也可以判断是否自然地接一句话。默认关闭。',sections:[
   {title:'总开关与参与范围',desc:'未点名时才判断；@、引用机器人与官方唤醒不受此开关控制。',fields:['group.natural_participation_enabled','group.natural_group_scopes']},
@@ -130,7 +130,7 @@ const PAGES=[
  {id:'character',name:'角色与主人',title:'角色与主人',sub:'在现有人格上补充语气与表达指导；不重设人格，也不授予权限。',sections:[
   {title:'主人对话风格',desc:'只对 AstrBot 确认的主人追加；不是主人名单。',fields:['identity.master_relationship_enabled','identity.master_relationship_prompt']},
   {title:'角色化自然表达',desc:'默认关闭；开启后只添加表达指导，本身不额外调用模型。',fields:['character_dialogue.enabled','character_dialogue.situation_prompt','character_dialogue.expression_prompt','character_dialogue.preserve_character_in_review']},
-  {title:'高级：回复准备',advanced:true,desc:'独立且默认关闭的额外准备步骤；涉及知识库文档时才实际检索。',fields:['character_dialogue.preparation.enabled','character_dialogue.preparation.provider_id','character_dialogue.preparation.streaming','character_dialogue.preparation.timeout_seconds','character_dialogue.preparation.prompt']}
+  {title:'高级：回复准备',advanced:true,desc:'默认关闭。使用默认指导时，群聊单独 @ 机器人的简单问候可在本地判断。',fields:['character_dialogue.preparation.enabled','character_dialogue.preparation.provider_id','character_dialogue.preparation.streaming','character_dialogue.preparation.timeout_seconds','character_dialogue.preparation.prompt']}
  ]},
  {id:'review',name:'发送前审核',title:'发送前审核',sub:'正式回复先检查再发送；规则可编辑、可恢复默认，未选中的规则不生效。',sections:[
   {title:'审核方式与规则',desc:'基础/附加只读对应规则；“基础加附加”两组一起使用。',fields:['final_review.mode','final_review.core_prompt','final_review.additional_prompt']},
